@@ -12,6 +12,18 @@ import (
 	"github.com/glory0216/taux/internal/model"
 )
 
+// ideTags are tags the IDE extension injects into user messages. Their presence
+// means the session is driven from Cursor/VSCode rather than the terminal.
+//
+// Only tags unique to the IDE belong here. Notably <local-command-caveat> does
+// not: the CLI emits it for every slash command (/clear, /compact, ...), so
+// matching it flagged plain terminal sessions as IDE — most often the ones
+// resumed via /clear, where the caveat lands in the first few lines.
+var ideTags = []string{
+	"<ide_selection", "<ide_opened_file",
+	"<ide_context", "<ide_viewport",
+}
+
 // ParseSession reads a full JSONL file and returns a SessionDetail with
 // aggregated metadata: token usage, tool call counts, timestamps, etc.
 func ParseSession(path string) (*model.SessionDetail, error) {
@@ -31,11 +43,6 @@ func ParseSession(path string) (*model.SessionDetail, error) {
 		envDetected  bool
 		descSet      bool
 	)
-
-	ideTagList := []string{
-		"<ide_selection", "<ide_opened_file", "<local-command-caveat",
-		"<ide_context", "<ide_viewport",
-	}
 
 	scanner := bufio.NewScanner(f)
 	// Increase buffer size for long lines (1 MB)
@@ -95,7 +102,7 @@ func ParseSession(path string) (*model.SessionDetail, error) {
 		if rec.Type == "user" && len(rec.Message) > 0 {
 			if !envDetected {
 				msgStr := string(rec.Message)
-				for _, tag := range ideTagList {
+				for _, tag := range ideTags {
 					if strings.Contains(msgStr, tag) {
 						detail.Session.Environment = "ide"
 						envDetected = true
@@ -247,11 +254,6 @@ func extractQuickMetadata(path string) quickMetadata {
 	var meta quickMetadata
 	meta.Environment = "cli"
 
-	ideTagList := []string{
-		"<ide_selection", "<ide_opened_file", "<local-command-caveat",
-		"<ide_context", "<ide_viewport",
-	}
-
 	for i := 0; i < 40 && scanner.Scan(); i++ {
 		line := scanner.Bytes()
 		if len(line) == 0 {
@@ -293,7 +295,7 @@ func extractQuickMetadata(path string) quickMetadata {
 			// Environment check
 			if meta.Environment == "cli" {
 				msgStr := string(rec.Message)
-				for _, tag := range ideTagList {
+				for _, tag := range ideTags {
 					if strings.Contains(msgStr, tag) {
 						meta.Environment = "ide"
 						break
