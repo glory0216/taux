@@ -35,6 +35,7 @@ const KindDialog = "dialog"
 // Input is what is known about one session.
 type Input struct {
 	Report     string // text of the last assistant report
+	Answered   bool   // the user typed a message after that report
 	Status     string // live status: "busy", "idle", "waiting"
 	WaitingFor string
 	StatusAt   time.Time
@@ -68,6 +69,14 @@ func Classify(in Input) Item {
 		item = Item{Class: Mine, Kind: KindDialog, Question: text, Card: card}
 	default:
 		item = classifyReport(Sanitize(in.Report), in.Labels)
+		// An answered card must not offer its answer again: a second send
+		// could approve the same change twice.
+		if in.Answered {
+			item.Answer, item.Guessed = "", true
+			if item.Class == Mine {
+				item.Question = "(answered) " + item.Question
+			}
+		}
 	}
 
 	if in.Labels.StaleAfter > 0 && !in.StatusAt.IsZero() && in.Now.Sub(in.StatusAt) > in.Labels.StaleAfter {

@@ -23,10 +23,11 @@ type TurnReader struct {
 }
 
 type cachedReport struct {
-	path    string
-	size    int64
-	modTime time.Time
-	report  string
+	path     string
+	size     int64
+	modTime  time.Time
+	report   string
+	answered bool // the user typed something after the report
 }
 
 // NewTurnReader creates a reader for the Claude data directory.
@@ -49,31 +50,31 @@ func (r *TurnReader) Read(labels turn.Labels, now time.Time) []TurnSession {
 			Labels:     labels,
 		}
 		if state.Status != "busy" {
-			in.Report = r.report(state.SessionID)
+			in.Report, in.Answered = r.report(state.SessionID)
 		}
 		result = append(result, TurnSession{State: state, Item: turn.Classify(in)})
 	}
 	return result
 }
 
-func (r *TurnReader) report(sessionID string) string {
+func (r *TurnReader) report(sessionID string) (string, bool) {
 	entry := r.cache[sessionID]
 	if entry.path == "" {
 		path, ok := SessionLogPath(r.dataDir, sessionID)
 		if !ok {
-			return ""
+			return "", false
 		}
 		entry.path = path
 	}
 	stat, err := os.Stat(entry.path)
 	if err != nil {
 		delete(r.cache, sessionID)
-		return ""
+		return "", false
 	}
 	if stat.Size() != entry.size || !stat.ModTime().Equal(entry.modTime) {
 		entry.size, entry.modTime = stat.Size(), stat.ModTime()
-		entry.report = LastReport(entry.path)
+		entry.report, entry.answered = LastReport(entry.path)
 		r.cache[sessionID] = entry
 	}
-	return entry.report
+	return entry.report, entry.answered
 }

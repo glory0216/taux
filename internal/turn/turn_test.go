@@ -92,3 +92,22 @@ func TestDialogCard(t *testing.T) {
 		t.Errorf("item = %+v", got)
 	}
 }
+
+func TestAnswered(t *testing.T) {
+	classify := func(status, report string) Item {
+		return Classify(Input{Status: status, Report: report, Answered: true, Labels: testLabels})
+	}
+	got := classify("idle", "---\n**Answer:** `yes`\n**Your turn(check):** apply it?")
+	if got.Class != Mine || got.Answer != "" || !got.Guessed || got.Question != "(answered) apply it?" {
+		t.Errorf("card: %+v", got)
+	}
+	if got := classify("idle", "**Your turn:** none"); got.Class != Hidden || got.Question != "" {
+		t.Errorf("none card: %+v", got)
+	}
+	if got := classify("idle", "Finished."); got.Class != NoCard || got.Question != "Finished." {
+		t.Errorf("no card: %+v", got)
+	}
+	if got := classify("waiting", "Finished."); got.Guessed || got.Question != "dialog open" {
+		t.Errorf("dialog: %+v", got)
+	}
+}

@@ -38,7 +38,7 @@ func TestTailReads(t *testing.T) {
 		if got := detectStateFromFile(path); got != StateWaitingInput {
 			t.Errorf("padding %d: state = %q", padding, got)
 		}
-		if got := LastReport(path); got != "the report" {
+		if got, _ := LastReport(path); got != "the report" {
 			t.Errorf("padding %d: report = %q", padding, got)
 		}
 	}
@@ -47,7 +47,7 @@ func TestTailReads(t *testing.T) {
 	if got := detectStateFromFile(path); got != StateUnknown {
 		t.Errorf("beyond 1MB: state = %q", got)
 	}
-	if got := LastReport(path); got != "" {
+	if got, _ := LastReport(path); got != "" {
 		t.Errorf("beyond 1MB: report = %q", got)
 	}
 }
@@ -63,8 +63,36 @@ func TestLastReportBlocks(t *testing.T) {
 		`{"type":"assistant","message":{"id":"m5","model":"<synthetic>","content":[{"type":"text","text":"No response requested."}]}}`,
 		`{"type":"assistant","message":{"id":"m6","content":[{"type":"text","te`,
 	)
-	if got := LastReport(path); got != "first\nsecond" {
+	if got, _ := LastReport(path); got != "first\nsecond" {
 		t.Errorf("report = %q", got)
+	}
+}
+
+func TestLastReportAnswered(t *testing.T) {
+	const interrupted = `{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}`
+	tests := []struct {
+		name  string
+		after []string
+		want  bool
+	}{
+		{"nothing after", nil, false},
+		{"typed answer then interrupt", []string{`{"type":"user","origin":{"kind":"human"},"message":{"content":"go on"}}`, interrupted}, true},
+		{"typed text blocks, then a tool call", []string{
+			`{"type":"user","message":{"content":[{"type":"text","text":"go on"}]}}`,
+			`{"type":"assistant","message":{"id":"m3","content":[{"type":"tool_use","name":"Bash"}]}}`,
+		}, true},
+		{"slash command", []string{`{"type":"user","message":{"content":"<command-name>/model</command-name>"}}`, `{"type":"user","message":{"content":"<local-command-stdout>ok</local-command-stdout>"}}`}, false},
+		{"tool result", []string{`{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}`}, false},
+		{"not from a human", []string{`{"type":"user","origin":{"kind":"task-notification"},"message":{"content":"done"}}`}, false},
+		{"meta", []string{`{"type":"user","isMeta":true,"message":{"content":"caveat"}}`}, false},
+		{"sidechain", []string{`{"type":"user","isSidechain":true,"message":{"content":"sub task"}}`}, false},
+		{"interrupt only", []string{interrupted}, false},
+	}
+	for _, tt := range tests {
+		path := writeLog(t, 0, append([]string{`{"type":"user","message":{"content":"start"}}`, reportRecord}, tt.after...)...)
+		if report, answered := LastReport(path); report != "the report" || answered != tt.want {
+			t.Errorf("%s: report %q, answered %v", tt.name, report, answered)
+		}
 	}
 }
 

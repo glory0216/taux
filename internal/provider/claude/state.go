@@ -142,15 +142,16 @@ func detectStateFromFile(path string) SessionState {
 }
 
 // LastReport returns the text blocks of the last assistant message that has
-// text, or "" if there is none within the last megabyte.
-func LastReport(path string) string {
-	var report string
+// text, or "" if there is none within the last megabyte. answered tells whether
+// the user typed a message after it.
+func LastReport(path string) (report string, answered bool) {
 	scanTail(path, func(lineList []string, whole bool) bool {
 		// One message is written as one record per content block, so keep
 		// collecting while the records carry the same message ID.
 		var textList []string
 		var messageID string
 		complete := whole
+		answered = false
 		for i := len(lineList) - 1; i >= 0; i-- {
 			rec, ok := parseMessageLine(lineList[i])
 			if !ok || (rec.Type != "assistant" && rec.Type != "user") {
@@ -167,6 +168,7 @@ func LastReport(path string) string {
 				break
 			}
 			if !isReportPart {
+				answered = answered || (len(textList) == 0 && rec.Type == "user" && userTyped(lineList[i]))
 				continue
 			}
 			var blockList []struct {
@@ -187,5 +189,41 @@ func LastReport(path string) string {
 		report = strings.Join(textList, "\n")
 		return len(textList) > 0 && complete
 	})
-	return report
+	return report, answered
+}
+
+// userTyped reports whether a user record is a message the user wrote, not a
+// tool result, a slash command and its output, or an interruption notice.
+func userTyped(line string) bool {
+	var rec struct {
+		IsMeta bool `json:"isMeta"`
+		Origin *struct {
+			Kind string `json:"kind"`
+		} `json:"origin"`
+		Message struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal([]byte(strings.TrimSpace(line)), &rec) != nil || rec.IsMeta ||
+		(rec.Origin != nil && rec.Origin.Kind != "" && rec.Origin.Kind != "human") {
+		return false
+	}
+
+	var text string
+	if json.Unmarshal(rec.Message.Content, &text) != nil {
+		var blockList []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(rec.Message.Content, &blockList) != nil {
+			return false
+		}
+		for _, block := range blockList {
+			if block.Type == "text" {
+				text += block.Text
+			}
+		}
+	}
+	text = strings.TrimSpace(text)
+	return text != "" && !strings.HasPrefix(text, "<") && !strings.HasPrefix(text, "[Request interrupted")
 }
