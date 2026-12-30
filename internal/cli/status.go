@@ -71,7 +71,7 @@ func newStatusCmd(app *App) *cobra.Command {
 			}
 
 			// Count active sessions across ALL providers via registry
-			activeCount := countAllActiveProcesses(app)
+			activeCount := countAllActiveProcesses(app, len(claudeActiveList))
 
 			// Output: active count + current pane's session branch (Claude-specific)
 			if activeCount == 0 {
@@ -368,17 +368,19 @@ func formatClosedMessage(shortID, project, alias string) string {
 }
 
 // countAllActiveProcesses returns the total number of active agent sessions
-// across all registered providers. Uses direct process scanning (not cache)
-// so it completes in <50ms without requiring a full session list load.
-func countAllActiveProcesses(app *App) int {
+// across all registered providers. Claude processes are passed in: finding
+// them runs lsof and is too slow to do twice.
+func countAllActiveProcesses(app *App, claudeCount int) int {
 	ctx := context.Background()
-	status, err := app.Registry.AggregateStatus(ctx)
-	if err != nil || status == nil {
-		// Fallback to Claude-only count on error
-		activeList, _ := claude.FindActiveProcess()
-		return len(activeList)
+	total := 0
+	for _, p := range app.Registry.Available() {
+		if p.Name() == "claude" {
+			total += claudeCount
+		} else if status, err := p.GetStatus(ctx); err == nil {
+			total += status.ActiveCount
+		}
 	}
-	return status.ActiveCount
+	return total
 }
 
 // buildProviderSnapshot builds a snapshot from a session for persistence between polls.

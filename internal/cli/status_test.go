@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"context"
 	"testing"
 
 	"github.com/glory0216/taux/internal/model"
+	"github.com/glory0216/taux/internal/provider"
 	"github.com/glory0216/taux/internal/provider/claude"
 	"github.com/glory0216/taux/internal/turn"
 )
@@ -155,5 +157,33 @@ func TestGoneProjectMap(t *testing.T) {
 	}
 	if got := goneProjectMap([]string{"a", "b"}, current, scan); scans != 1 || got["b"] != "proj" {
 		t.Errorf("scans %d, map %v", scans, got)
+	}
+}
+
+// --- countAllActiveProcesses ---
+
+type statusProvider struct {
+	provider.Provider
+	name   string
+	active int
+	calls  *int
+}
+
+func (p statusProvider) Name() string    { return p.name }
+func (p statusProvider) Available() bool { return true }
+func (p statusProvider) GetStatus(context.Context) (*provider.ProviderStatus, error) {
+	*p.calls++
+	return &provider.ProviderStatus{ActiveCount: p.active}, nil
+}
+
+func TestCountAllActiveProcesses_reusesClaudeList(t *testing.T) {
+	var claudeCalls, otherCalls int
+	app := &App{Registry: provider.NewRegistry(
+		statusProvider{name: "claude", active: 99, calls: &claudeCalls},
+		statusProvider{name: "codex", active: 2, calls: &otherCalls},
+	)}
+
+	if got := countAllActiveProcesses(app, 3); got != 5 || claudeCalls != 0 || otherCalls != 1 {
+		t.Errorf("count %d, claude calls %d, other calls %d", got, claudeCalls, otherCalls)
 	}
 }
