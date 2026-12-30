@@ -195,7 +195,7 @@ func (p *Provider) AttachSession(id string) (string, []string, string, error) {
 	// Try to determine the project directory from the session file
 	path, err := p.findSessionFile(id)
 	if err != nil {
-		return "gemini", []string{"--resume"}, "", nil
+		return "", nil, "", err
 	}
 
 	// Extract project hash and try to find the project path

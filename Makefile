@@ -13,6 +13,7 @@ build:
 install: build
 	mkdir -p $(HOME)/.local/bin
 	cp $(BUILD_DIR)/$(BINARY) $(HOME)/.local/bin/$(BINARY)
+	codesign --force --sign - $(HOME)/.local/bin/$(BINARY)
 
 clean:
 	rm -rf $(BUILD_DIR) dist/

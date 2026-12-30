@@ -2,7 +2,6 @@ package cli
 
 import (
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 
@@ -181,9 +180,18 @@ func tmuxNewWindowAttach(cmdStr string, argSlice []string, workDir string, sessi
 		}
 	}
 
-	cmd := exec.Command("tmux", "new-window", "-n", winName, shellCmd)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	return cmd.Run()
+	// Wrap with error pause so the user can see why the command failed
+	// instead of the window closing silently.
+	wrappedCmd := shellCmd + ` || (echo; printf '\033[31m[taux] attach failed — press any key\033[0m'; read -rsn1)`
+
+	// -P -F prints the new window ID so we can pin its name.
+	out, err := exec.Command("tmux", "new-window", "-n", winName, "-P", "-F", "#{window_id}", wrappedCmd).Output()
+	if err != nil {
+		return err
+	}
+	// Disable automatic-rename so the alias can be reliably applied later
+	// via renameTmuxWindow without tmux overriding the name.
+	winID := strings.TrimSpace(string(out))
+	_ = exec.Command("tmux", "set-option", "-wt", winID, "automatic-rename", "off").Run()
+	return nil
 }

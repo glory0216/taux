@@ -106,3 +106,80 @@ func CurrentPanePID() (int, error) {
 	return strconv.Atoi(strings.TrimSpace(string(out)))
 }
 
+// FindWindowByName searches all tmux windows for one matching name exactly.
+// Returns the window target string (e.g. "@3") and true if found.
+func FindWindowByName(name string) (string, bool) {
+	out, err := exec.Command("tmux", "list-windows", "-a", "-F", "#{window_id} #{window_name}").Output()
+	if err != nil {
+		return "", false
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		parts := strings.SplitN(line, " ", 2)
+		if len(parts) == 2 && parts[1] == name {
+			return parts[0], true
+		}
+	}
+	return "", false
+}
+
+// SelectWindow selects a tmux window by its ID/target.
+func SelectWindow(windowID string) error {
+	return exec.Command("tmux", "select-window", "-t", windowID).Run()
+}
+
+// TileSessionWindows takes a list of window names that are open in the current
+// tmux session and joins them into the current window as panes, then applies
+// the "tiled" layout.  It is a best-effort operation: errors for individual
+// windows are silently skipped.
+func TileSessionWindows(windowNameList []string) error {
+	if len(windowNameList) == 0 {
+		return nil
+	}
+
+	// Get the current window ID so we can join others into it
+	curOut, err := exec.Command("tmux", "display-message", "-p", "#{window_id}").Output()
+	if err != nil {
+		return err
+	}
+	curWindowID := strings.TrimSpace(string(curOut))
+
+	// Find all windows in the current session
+	winOut, err := exec.Command("tmux", "list-windows", "-F", "#{window_id} #{window_name}").Output()
+	if err != nil {
+		return err
+	}
+
+	// Build a set of target window IDs to join
+	nameSet := make(map[string]bool, len(windowNameList))
+	for _, n := range windowNameList {
+		nameSet[n] = true
+	}
+
+	for _, line := range strings.Split(strings.TrimSpace(string(winOut)), "\n") {
+		parts := strings.SplitN(line, " ", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		winID, winName := parts[0], parts[1]
+		cleanName := strings.TrimRight(winName, "*!")
+		if winID == curWindowID || !nameSet[cleanName] {
+			continue
+		}
+		// join-pane: move winID into curWindowID
+		_ = exec.Command("tmux", "join-pane", "-s", winID, "-t", curWindowID, "-d").Run()
+	}
+
+	// Apply tiled layout
+	return exec.Command("tmux", "select-layout", "-t", curWindowID, "tiled").Run()
+}
+
+// RenameTmuxWindowByID renames a window given its ID/target.
+func RenameTmuxWindowByID(windowID, newName string) error {
+	return exec.Command("tmux", "rename-window", "-t", windowID, newName).Run()
+}
+
+// DisplayMessageDuration shows a message for the given milliseconds duration.
+func DisplayMessageDuration(msg string, durationMs int) error {
+	return exec.Command("tmux", "display-message", "-d", strconv.Itoa(durationMs), msg).Run()
+}
+

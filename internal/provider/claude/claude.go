@@ -211,13 +211,13 @@ func (p *Provider) AttachSession(id string) (string, []string, string, error) {
 	// Find the session file to determine its project path
 	path, err := p.findSessionFile(id)
 	if err != nil {
-		return "claude", []string{"--resume", id}, "", nil
+		return "", nil, "", err
 	}
 
 	projectsDir := filepath.Join(p.dataDir, "projects")
 	rel, err := filepath.Rel(projectsDir, path)
 	if err != nil {
-		return "claude", []string{"--resume", id}, "", nil
+		return "", nil, "", err
 	}
 
 	dirName := filepath.Dir(rel)

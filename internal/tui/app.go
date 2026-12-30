@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/glory0216/taux/internal/provider"
 	"github.com/glory0216/taux/internal/provider/claude"
 	"github.com/glory0216/taux/internal/stats"
+	tmuxpkg "github.com/glory0216/taux/internal/tmux"
 	"github.com/glory0216/taux/internal/tui/component"
 	"github.com/glory0216/taux/internal/tui/view"
 )
@@ -109,6 +111,18 @@ type ReplayRequest struct {
 	Model     string
 }
 
+// stateUpdateMsg carries a fresh state map for active sessions.
+type stateUpdateMsg map[string]model.SessionState
+
+// stateTickMsg is sent by the 2-second state polling ticker.
+type stateTickMsg time.Time
+
+// tmuxWindowMapMsg carries a freshly-built sessionID→windowLabel map.
+type tmuxWindowMapMsg map[string]string
+
+// tmuxStateEffectsMsg is a no-op message that signals async tmux side-effects completed.
+type tmuxStateEffectsMsg struct{}
+
 // Model is the main bubbletea model for the TUI dashboard.
 type Model struct {
 	registry *provider.Registry
@@ -164,6 +178,12 @@ type Model struct {
 	renameText      string
 	renameSessionID string
 
+	// Session notes
+	notesMap      map[string]string
+	noteActive    bool
+	noteText      string
+	noteSessionID string
+
 	// Clean old sessions input
 	cleanOldActive bool
 	cleanOldText   string
@@ -173,6 +193,18 @@ type Model struct {
 
 	// Replay request (set before quitting to signal replay)
 	replayRequest *ReplayRequest
+
+	// tmux window map: sessionID → "[W0]" label
+	tmuxWindowMap map[string]string
+
+	// prevStateMap tracks last known states for transition detection
+	prevStateMap map[string]model.SessionState
+
+	// Multi-select
+	selectedSet map[string]bool
+
+	// Quick Peek panel toggle
+	peekEnabled bool
 }
 
 // GetAttachRequest returns the attach request if the user chose to attach.
@@ -189,12 +221,16 @@ func (m *Model) GetReplayRequest() *ReplayRequest {
 func NewModel(registry *provider.Registry, cfg *config.Config, version string, initialStatus string) *Model {
 	configDir := filepath.Dir(config.ConfigPath())
 	return &Model{
-		registry:   registry,
-		cfg:        cfg,
-		version:    version,
-		keys:       defaultKeyMap,
-		aliasMap:   config.LoadAlias(configDir),
-		statusText: initialStatus,
+		registry:      registry,
+		cfg:           cfg,
+		version:       version,
+		keys:          defaultKeyMap,
+		aliasMap:      config.LoadAlias(configDir),
+		notesMap:      config.LoadNotes(configDir),
+		statusText:    initialStatus,
+		tmuxWindowMap: make(map[string]string),
+		prevStateMap:  make(map[string]model.SessionState),
+		selectedSet:   make(map[string]bool),
 	}
 }
 
@@ -207,6 +243,7 @@ func (m *Model) Init() tea.Cmd {
 		m.loadStats(),
 		m.loadStatus(),
 		m.tickCmd(),
+		m.stateTickCmd(),
 	)
 }
 
@@ -250,7 +287,76 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.cursor >= len(filtered) {
 			m.cursor = max(0, len(filtered)-1)
 		}
+		// Update tmux window map asynchronously
+		return m, m.refreshTmuxWindowMapCmd()
+
+	case tmuxWindowMapMsg:
+		m.tmuxWindowMap = map[string]string(msg)
 		return m, nil
+
+	case tmuxStateEffectsMsg:
+		return m, nil
+
+	case stateUpdateMsg:
+		// Apply state updates to session list and detect transitions.
+		// Collect tmux side-effects to run asynchronously (exec.Command blocks).
+		stateMap := map[string]model.SessionState(msg)
+		type sideEffect struct {
+			fn func()
+		}
+		var effects []func()
+		for i := range m.sessionList {
+			s := &m.sessionList[i]
+			if s.Status != model.SessionActive {
+				continue
+			}
+			if newState, ok := stateMap[s.ID]; ok {
+				// Treat transient Unknown as "no change" — the tail-read heuristic
+				// can momentarily fail on sidechain-heavy turns. Keeping the old
+				// state prevents alert oscillation (e.g. waiting→unknown→waiting).
+				if newState == model.StateUnknown || newState == "" {
+					s.State = m.prevStateMap[s.ID]
+					continue
+				}
+				prev := m.prevStateMap[s.ID]
+				// Notify on working→waiting_input transition
+				if prev == model.StateWorking && newState == model.StateWaitingInput {
+					alias := config.GetAlias(m.aliasMap, s.ID)
+					if alias == "" {
+						alias = s.ShortID
+					}
+					notifyAlias := alias
+					effects = append(effects, func() {
+						_ = tmuxDisplayMsg(" " + notifyAlias + " is waiting")
+						renameTmuxWindowSuffix(notifyAlias, "!")
+					})
+				} else if newState == model.StateWorking && prev != model.StateWorking {
+					alias := config.GetAlias(m.aliasMap, s.ID)
+					if alias == "" {
+						alias = s.ShortID
+					}
+					workAlias := alias
+					effects = append(effects, func() {
+						renameTmuxWindowSuffix(workAlias, "*")
+					})
+				}
+				m.prevStateMap[s.ID] = newState
+				s.State = newState
+			}
+		}
+		if len(effects) == 0 {
+			return m, nil
+		}
+		capturedEffects := effects
+		return m, func() tea.Msg {
+			for _, fn := range capturedEffects {
+				fn()
+			}
+			return tmuxStateEffectsMsg{}
+		}
+
+	case stateTickMsg:
+		return m, tea.Batch(m.loadActiveStates(), m.stateTickCmd())
 
 	case sessionDetailMsg:
 		m.loading = false
@@ -280,8 +386,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case aliasMoveMsg:
 		delete(m.aliasMap, msg.oldSID)
-		m.applyAlias(msg.newSID, msg.alias)
-		return m, nil
+		return m, m.applyAlias(msg.newSID, msg.alias)
 
 	case killResultMsg:
 		if msg.err != nil {
@@ -331,6 +436,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.loadSessionList()
 
+	case multiKillResultMsg:
+		m.selectedSet = make(map[string]bool)
+		if msg.err != nil {
+			m.statusText = fmt.Sprintf("Multi-kill failed: %s", msg.err.Error())
+		} else {
+			m.statusText = fmt.Sprintf("Killed %d sessions", msg.count)
+		}
+		return m, m.loadSessionList()
+
+	case tileResultMsg:
+		if msg.err != nil {
+			m.statusText = "Tile failed: " + msg.err.Error()
+		} else {
+			m.statusText = "Windows tiled"
+		}
+		return m, nil
+
 	case tea.KeyMsg:
 		return m.handleKey(msg)
 	}
@@ -348,6 +470,11 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// If rename is active, handle text input
 	if m.renameActive {
 		return m.handleRenameKey(msg)
+	}
+
+	// If note input is active, handle text input
+	if m.noteActive {
+		return m.handleNoteKey(msg)
 	}
 
 	// If clean-old days input is active, handle text input
@@ -467,6 +594,19 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case matchKey(msg, m.keys.Kill):
 		if m.activeTab == tabSessions && m.viewMode == viewList {
+			// Multi-kill if any selected
+			if len(m.selectedSet) > 0 {
+				n := len(m.selectedSet)
+				ids := make([]string, 0, n)
+				for id := range m.selectedSet {
+					ids = append(ids, id)
+				}
+				m.setConfirm(
+					fmt.Sprintf("Kill %d sessions? [y/N]", n),
+					m.killMultiSession(ids),
+				)
+				return m, nil
+			}
 			filtered := m.filteredSessionList()
 			if m.cursor >= 0 && m.cursor < len(filtered) {
 				s := filtered[m.cursor]
@@ -535,9 +675,25 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					)
 					return m, nil
 				}
+				alias := config.GetAlias(m.aliasMap, s.ID)
+				// Check if a tmux window is already open for this session
+				if os.Getenv("TMUX") != "" {
+					winName := alias
+					if winName == "" {
+						winName = s.ShortID
+						if len(winName) > 6 {
+							winName = winName[:6]
+						}
+					}
+					if winID, found := tmuxpkg.FindWindowByName(winName); found {
+						_ = tmuxpkg.SelectWindow(winID)
+						m.statusText = "Jumped to window: " + winName
+						return m, nil
+					}
+				}
 				m.attachRequest = &AttachRequest{
 					SessionID: s.ID,
-					Alias:     config.GetAlias(m.aliasMap, s.ID),
+					Alias:     alias,
 				}
 				return m, tea.Quit
 			}
@@ -584,6 +740,85 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.renameText = config.GetAlias(m.aliasMap, s.ID)
 				m.statusText = ""
 			}
+		}
+		return m, nil
+
+	case matchKey(msg, m.keys.Note):
+		if m.activeTab == tabSessions && m.viewMode == viewList {
+			filtered := m.filteredSessionList()
+			if m.cursor >= 0 && m.cursor < len(filtered) {
+				s := filtered[m.cursor]
+				m.noteActive = true
+				m.noteSessionID = s.ID
+				m.noteText = config.GetNote(m.notesMap, s.ID)
+				m.statusText = ""
+			}
+		}
+		return m, nil
+
+	case matchKey(msg, m.keys.Peek):
+		m.peekEnabled = !m.peekEnabled
+		return m, nil
+
+	case matchKey(msg, m.keys.Select):
+		// Only act when not in filter mode
+		if !m.filterActive && m.activeTab == tabSessions && m.viewMode == viewList {
+			filtered := m.filteredSessionList()
+			if m.cursor >= 0 && m.cursor < len(filtered) {
+				s := filtered[m.cursor]
+				if m.selectedSet[s.ID] {
+					delete(m.selectedSet, s.ID)
+				} else {
+					m.selectedSet[s.ID] = true
+				}
+			}
+		}
+		return m, nil
+
+	case matchKey(msg, m.keys.Escape):
+		// Clear multi-select on Escape (when no other modal is active)
+		if len(m.selectedSet) > 0 {
+			m.selectedSet = make(map[string]bool)
+			m.statusText = ""
+			return m, nil
+		}
+		// Default back behavior
+		if m.viewMode == viewDetail {
+			m.viewMode = viewList
+			m.detail = nil
+		}
+		return m, nil
+
+	case matchKey(msg, m.keys.Tile):
+		if m.activeTab == tabSessions && m.viewMode == viewList {
+			// Collect open tmux window names for AI sessions
+			var winNames []string
+			seen := make(map[string]bool)
+			for _, s := range m.sessionList {
+				if s.Status != model.SessionActive {
+					continue
+				}
+				alias := config.GetAlias(m.aliasMap, s.ID)
+				name := alias
+				if name == "" {
+					name = s.ShortID
+					if len(name) > 6 {
+						name = name[:6]
+					}
+				}
+				if !seen[name] {
+					seen[name] = true
+					winNames = append(winNames, name)
+				}
+			}
+			if len(winNames) == 0 {
+				m.statusText = "No active sessions to tile"
+				return m, nil
+			}
+			m.setConfirm(
+				fmt.Sprintf("Tile %d sessions into panes? Windows will be merged (irreversible) [y/N]", len(winNames)),
+				m.tileWindows(winNames),
+			)
 		}
 		return m, nil
 	}
@@ -636,8 +871,7 @@ func (m *Model) handleRenameKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 		if alias == "" {
 			// Remove alias
-			m.applyAlias(sid, "")
-			return m, nil
+			return m, m.applyAlias(sid, "")
 		}
 
 		// Check for duplicate alias on a different session
@@ -657,8 +891,7 @@ func (m *Model) handleRenameKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
-		m.applyAlias(sid, alias)
-		return m, nil
+		return m, m.applyAlias(sid, alias)
 	case tea.KeyBackspace:
 		if len(m.renameText) > 0 {
 			m.renameText = m.renameText[:len(m.renameText)-1]
@@ -667,6 +900,49 @@ func (m *Model) handleRenameKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	default:
 		if msg.Type == tea.KeyRunes {
 			m.renameText += string(msg.Runes)
+		}
+		return m, nil
+	}
+}
+
+// handleNoteKey handles text input for session note.
+func (m *Model) handleNoteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyEscape:
+		m.noteActive = false
+		m.noteText = ""
+		m.noteSessionID = ""
+		m.statusText = "Cancelled"
+		return m, nil
+	case tea.KeyEnter:
+		note := strings.TrimSpace(m.noteText)
+		sid := m.noteSessionID
+		m.noteActive = false
+		m.noteText = ""
+		m.noteSessionID = ""
+
+		if note == "" {
+			delete(m.notesMap, sid)
+		} else {
+			m.notesMap[sid] = note
+		}
+		configDir := filepath.Dir(config.ConfigPath())
+		if err := config.SaveNotes(configDir, m.notesMap); err != nil {
+			m.statusText = "Save note failed: " + err.Error()
+		} else if note == "" {
+			m.statusText = "Note removed"
+		} else {
+			m.statusText = "Note saved"
+		}
+		return m, nil
+	case tea.KeyBackspace:
+		if len(m.noteText) > 0 {
+			m.noteText = m.noteText[:len(m.noteText)-1]
+		}
+		return m, nil
+	default:
+		if msg.Type == tea.KeyRunes {
+			m.noteText += string(msg.Runes)
 		}
 		return m, nil
 	}
@@ -689,8 +965,11 @@ func (m *Model) findSessionByAlias(alias string) string {
 	return ""
 }
 
-// applyAlias sets or removes an alias and persists to disk.
-func (m *Model) applyAlias(sid, alias string) {
+// applyAlias sets or removes an alias, persists to disk, and returns a tea.Cmd
+// that asynchronously renames any open tmux window named after this session.
+func (m *Model) applyAlias(sid, alias string) tea.Cmd {
+	oldAlias := m.aliasMap[sid]
+
 	if alias == "" {
 		delete(m.aliasMap, sid)
 	} else {
@@ -704,6 +983,48 @@ func (m *Model) applyAlias(sid, alias string) {
 		m.statusText = "Alias removed"
 	} else {
 		m.statusText = "Alias set: " + alias
+	}
+
+	// Best-effort: rename the tmux window that was opened for this session.
+	// The window was named after the old alias (if any) or the short session ID.
+	shortID := sid
+	if len(shortID) > 6 {
+		shortID = shortID[:6]
+	}
+	oldName := oldAlias
+	if oldName == "" {
+		oldName = shortID
+	}
+	newName := alias
+	if newName == "" {
+		newName = shortID
+	}
+	if oldName == newName || os.Getenv("TMUX") == "" {
+		return nil
+	}
+	return func() tea.Msg {
+		renameTmuxWindow(oldName, newName)
+		return tmuxStateEffectsMsg{}
+	}
+}
+
+// renameTmuxWindow finds a tmux window by name and renames it.
+// No-op if tmux is not running or no matching window exists.
+func renameTmuxWindow(oldName, newName string) {
+	if os.Getenv("TMUX") == "" || oldName == newName {
+		return
+	}
+	// List all windows across all sessions: "windowID windowName"
+	out, err := exec.Command("tmux", "list-windows", "-a", "-F", "#{window_id} #{window_name}").Output()
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		parts := strings.SplitN(line, " ", 2)
+		if len(parts) == 2 && parts[1] == oldName {
+			_ = exec.Command("tmux", "rename-window", "-t", parts[0], newName).Run()
+			return // rename first match only
+		}
 	}
 }
 
@@ -809,7 +1130,24 @@ func (m *Model) View() string {
 	case m.viewMode == viewDetail && m.detail != nil:
 		content = view.RenderSessionDetail(m.detail, m.width, contentHeight)
 	case m.activeTab == tabSessions:
-		content = view.RenderSessionList(m.filteredSessionList(), m.aliasMap, m.cursor, m.offset, m.width, contentHeight)
+		// Show peek panel if enabled and terminal is wide enough
+		showPeek := m.peekEnabled && m.width >= 120
+		filtered := m.filteredSessionList()
+		if showPeek {
+			peekWidth := m.width * 30 / 100
+			listWidth := m.width - peekWidth - 1
+			listContent := view.RenderSessionList(filtered, m.aliasMap, m.tmuxWindowMap, m.notesMap, m.selectedSet, m.cursor, m.offset, listWidth, contentHeight)
+			// Get selected session for peek
+			var peekSession *model.Session
+			if m.cursor >= 0 && m.cursor < len(filtered) {
+				s := filtered[m.cursor]
+				peekSession = &s
+			}
+			peekContent := view.RenderPeekPanel(peekSession, m.aliasMap, m.notesMap, peekWidth, contentHeight)
+			content = lipgloss.JoinHorizontal(lipgloss.Top, listContent, peekContent)
+		} else {
+			content = view.RenderSessionList(filtered, m.aliasMap, m.tmuxWindowMap, m.notesMap, m.selectedSet, m.cursor, m.offset, m.width, contentHeight)
+		}
 	case m.activeTab == tabStats:
 		content = view.RenderStatsPanel(m.stats, m.agg, m.diskUsageBytes, m.width, contentHeight)
 	case m.activeTab == tabProjects:
@@ -828,6 +1166,10 @@ func (m *Model) View() string {
 		displayStatus = "Days (default 30): " + m.cleanOldText + "█"
 	} else if m.renameActive {
 		displayStatus = "Rename: " + m.renameText + "█"
+	} else if m.noteActive {
+		displayStatus = "Note: " + m.noteText + "█"
+	} else if len(m.selectedSet) > 0 {
+		displayStatus = fmt.Sprintf("%d selected — K=kill  Esc=clear", len(m.selectedSet))
 	}
 	statusBar := component.RenderStatusBar(m.providerStatus, displayStatus, m.width)
 	sections = append(sections, statusBar)
@@ -975,7 +1317,7 @@ func (m *Model) loadSessionDetail(id string) tea.Cmd {
 				return sessionDetailMsg{detail: detail}
 			}
 		}
-		return sessionDetailMsg{err: nil}
+		return sessionDetailMsg{err: fmt.Errorf("session %s not found", id)}
 	}
 }
 
@@ -1029,7 +1371,7 @@ func (m *Model) killSession(id string) tea.Cmd {
 				return killResultMsg{sessionID: id}
 			}
 		}
-		return killResultMsg{sessionID: id, err: nil}
+		return killResultMsg{sessionID: id, err: fmt.Errorf("no provider could kill session %s", id)}
 	}
 }
 
@@ -1164,6 +1506,177 @@ func (m *Model) tickCmd() tea.Cmd {
 	})
 }
 
+func (m *Model) stateTickCmd() tea.Cmd {
+	return tea.Tick(2*time.Second, func(t time.Time) tea.Msg {
+		return stateTickMsg(t)
+	})
+}
+
+func (m *Model) loadActiveStates() tea.Cmd {
+	// Snapshot active sessions to avoid data race
+	var activeSessions []model.Session
+	for _, s := range m.sessionList {
+		if s.Status == model.SessionActive {
+			activeSessions = append(activeSessions, s)
+		}
+	}
+	claudeDataDir := config.ExpandPath(m.cfg.Providers.Claude.DataDir)
+	return func() tea.Msg {
+		stateMap := make(map[string]model.SessionState)
+		for _, s := range activeSessions {
+			cs := claude.DetectSessionState(s.ID, claudeDataDir)
+			switch cs {
+			case claude.StateWorking:
+				stateMap[s.ID] = model.StateWorking
+			case claude.StateWaitingInput:
+				stateMap[s.ID] = model.StateWaitingInput
+			default:
+				stateMap[s.ID] = model.StateUnknown
+			}
+		}
+		return stateUpdateMsg(stateMap)
+	}
+}
+
+func (m *Model) killMultiSession(ids []string) tea.Cmd {
+	return func() tea.Msg {
+		ctx := context.Background()
+		var lastErr error
+		var killed int
+		for _, id := range ids {
+			for _, p := range m.registry.Available() {
+				if err := p.KillSession(ctx, id); err == nil {
+					killed++
+					break
+				} else {
+					lastErr = err
+				}
+			}
+		}
+		return multiKillResultMsg{count: killed, err: lastErr}
+	}
+}
+
+type multiKillResultMsg struct {
+	count int
+	err   error
+}
+
+func (m *Model) tileWindows(winNames []string) tea.Cmd {
+	return func() tea.Msg {
+		err := tmuxTileWindows(winNames)
+		if err != nil {
+			return tileResultMsg{err: err}
+		}
+		return tileResultMsg{}
+	}
+}
+
+type tileResultMsg struct {
+	err error
+}
+
+// refreshTmuxWindowMapCmd returns a tea.Cmd that asynchronously rebuilds the
+// sessionID→windowLabel map and delivers the result as tmuxWindowMapMsg.
+// The map is rebuilt from scratch each time to avoid stale entries.
+func (m *Model) refreshTmuxWindowMapCmd() tea.Cmd {
+	if os.Getenv("TMUX") == "" {
+		return nil
+	}
+	// Snapshot immutable data needed in the goroutine.
+	aliasSnapshot := make(map[string]string, len(m.aliasMap))
+	for k, v := range m.aliasMap {
+		aliasSnapshot[k] = v
+	}
+	shortIDSnap := make(map[string]string, len(m.sessionList))
+	for _, s := range m.sessionList {
+		shortIDSnap[s.ShortID] = s.ID
+		if len(s.ShortID) > 6 {
+			shortIDSnap[s.ShortID[:6]] = s.ID
+		}
+	}
+	return func() tea.Msg {
+		// Build reverse alias map: alias → sessionID
+		reverseAlias := make(map[string]string, len(aliasSnapshot))
+		for id, alias := range aliasSnapshot {
+			reverseAlias[alias] = id
+		}
+
+		out, err := tmuxListWindowNames()
+		if err != nil {
+			return tmuxWindowMapMsg(nil)
+		}
+		result := make(map[string]string)
+		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+			parts := strings.SplitN(line, " ", 2)
+			if len(parts) != 2 {
+				continue
+			}
+			winIdx := parts[0]
+			winName := strings.TrimRight(parts[1], "*!") // strip state suffix
+			label := "[W" + winIdx + "]"
+			if sid, ok := reverseAlias[winName]; ok {
+				result[sid] = label
+				continue
+			}
+			if sid, ok := shortIDSnap[winName]; ok {
+				result[sid] = label
+			}
+		}
+		return tmuxWindowMapMsg(result)
+	}
+}
+
+// renameTmuxWindowSuffix finds a window by base name (without suffix) and renames it.
+// suffix "" removes any existing suffix marker (* or !).
+func renameTmuxWindowSuffix(baseName, suffix string) {
+	if os.Getenv("TMUX") == "" {
+		return
+	}
+	out, err := exec.Command("tmux", "list-windows", "-a", "-F", "#{window_id} #{window_name}").Output()
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		parts := strings.SplitN(line, " ", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		winID, winName := parts[0], parts[1]
+		// Strip existing suffix
+		cleanName := strings.TrimRight(winName, "*!")
+		if cleanName == baseName {
+			newName := baseName + suffix
+			if newName != winName {
+				_ = exec.Command("tmux", "rename-window", "-t", winID, newName).Run()
+			}
+			return
+		}
+	}
+}
+
+// tmuxDisplayMsg shows a brief notification in tmux status bar.
+func tmuxDisplayMsg(msg string) error {
+	if os.Getenv("TMUX") == "" {
+		return nil
+	}
+	return exec.Command("tmux", "display-message", "-d", "3000", msg).Run()
+}
+
+// tmuxListWindowNames returns "windowIndex windowName" lines from current tmux session.
+func tmuxListWindowNames() (string, error) {
+	out, err := exec.Command("tmux", "list-windows", "-F", "#{window_index} #{window_name}").Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// tmuxTileWindows calls the tmux package function.
+func tmuxTileWindows(winNames []string) error {
+	return tmuxpkg.TileSessionWindows(winNames)
+}
+
 // --- Helpers ---
 
 func (m *Model) filteredSessionList() []model.Session {
@@ -1210,9 +1723,9 @@ func (m *Model) visibleSessionCount() int {
 }
 
 func (m *Model) contentHeight() int {
-	// Chrome: greeting(11) + tabs(1) + separator(1) + separator(1) + statusbar(1) = 15
+	// Chrome: greeting(10) + tabs(1) + separator(1) + separator(1) + statusbar(1) = 14
 	// Plus filter bar if active
-	used := 15
+	used := 14
 	if m.filterActive || m.filterText != "" {
 		used++
 	}

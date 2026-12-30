@@ -139,7 +139,7 @@ func (p *Provider) ActiveSession(ctx context.Context) ([]model.Session, error) {
 func (p *Provider) AttachSession(id string) (string, []string, string, error) {
 	detail, err := ParseSession(p.dataDir, id)
 	if err != nil {
-		return "opencode", nil, "", nil
+		return "", nil, "", err
 	}
 	return "opencode", nil, detail.CWD, nil
 }

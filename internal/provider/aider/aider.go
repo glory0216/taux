@@ -153,7 +153,7 @@ func (p *Provider) AttachSession(id string) (string, []string, string, error) {
 			return "aider", nil, s.ProjectPath, nil
 		}
 	}
-	return "aider", nil, "", nil
+	return "", nil, "", fmt.Errorf("aider: session %s not found", id)
 }
 
 // KillSession terminates an aider process by PID.

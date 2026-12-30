@@ -24,6 +24,33 @@ func FormatAge(d time.Duration) string {
 	}
 }
 
+// FormatLastActive formats a time as a relative "last active" label.
+// "just now" (<1m), "5m" (<1h), "2h" (<24h), "yesterday", "3d", "Jan 5" (>7d)
+func FormatLastActive(t time.Time) string {
+	if t.IsZero() {
+		return "?"
+	}
+	now := time.Now()
+	d := now.Sub(t)
+	if d < 0 {
+		d = 0
+	}
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	case d < 48*time.Hour:
+		return "yesterday"
+	case d < 7*24*time.Hour:
+		return fmt.Sprintf("%dd", int(d.Hours()/24))
+	default:
+		return t.Format("Jan 2")
+	}
+}
+
 // FormatSizeShort formats bytes compactly for table display.
 // Examples: "12.3M", "4.5K", "512B"
 func FormatSizeShort(bytes int64) string {

@@ -9,6 +9,7 @@ type keyMap struct {
 	PageDown key.Binding
 	Enter    key.Binding
 	Back     key.Binding
+	Escape   key.Binding
 	Tab      key.Binding
 	ShiftTab key.Binding
 	Attach   key.Binding
@@ -24,6 +25,10 @@ type keyMap struct {
 	CleanOld     key.Binding
 	Rename       key.Binding
 	Replay       key.Binding
+	Note         key.Binding
+	Peek         key.Binding
+	Select       key.Binding
+	Tile         key.Binding
 }
 
 var defaultKeyMap = keyMap{
@@ -48,8 +53,12 @@ var defaultKeyMap = keyMap{
 		key.WithHelp("enter", "select"),
 	),
 	Back: key.NewBinding(
-		key.WithKeys("esc", "backspace"),
-		key.WithHelp("esc", "back"),
+		key.WithKeys("backspace"),
+		key.WithHelp("backspace", "back"),
+	),
+	Escape: key.NewBinding(
+		key.WithKeys("esc"),
+		key.WithHelp("esc", "escape/clear"),
 	),
 	Tab: key.NewBinding(
 		key.WithKeys("tab"),
@@ -110,5 +119,21 @@ var defaultKeyMap = keyMap{
 	Replay: key.NewBinding(
 		key.WithKeys("R"),
 		key.WithHelp("R", "replay"),
+	),
+	Note: key.NewBinding(
+		key.WithKeys("N"),
+		key.WithHelp("N", "note"),
+	),
+	Peek: key.NewBinding(
+		key.WithKeys("p"),
+		key.WithHelp("p", "peek panel"),
+	),
+	Select: key.NewBinding(
+		key.WithKeys(" "),
+		key.WithHelp("space", "select"),
+	),
+	Tile: key.NewBinding(
+		key.WithKeys("T"),
+		key.WithHelp("T", "tile windows"),
 	),
 }

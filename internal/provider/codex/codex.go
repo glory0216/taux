@@ -173,7 +173,7 @@ func (p *Provider) AttachSession(id string) (string, []string, string, error) {
 	// Try to find CWD from the session file metadata
 	path, err := p.findSessionFile(id)
 	if err != nil {
-		return "codex", []string{"--resume", id}, "", nil
+		return "", nil, "", err
 	}
 
 	// Parse first line for CWD
