@@ -194,7 +194,7 @@ The first tab lists only the Claude Code sessions waiting for you: since when, w
 | `s` | Edit the answer and send it (`Enter` sends, `Esc` cancels) |
 | `o` | Show or hide the sessions without a card and the stale ones |
 
-`s` sends only while the session is idle, has not changed since you opened the input, and still runs in the same pane outside copy mode. It never answers an open dialog. The text is typed after whatever is already in the session's input box, so check that it is empty.
+`s` sends only while the session is idle, has not changed since you opened the input, and still runs in the same pane outside copy mode. It never answers an open dialog. For a dialog the card shows the last report, to tell what it is about. `stale_after` applies to dialogs too. The text is typed after whatever is already in the session's input box, so check that it is empty.
 
 To be listed with its question, a session ends its report with a card. You can ask for this in your `CLAUDE.md`:
 
@@ -209,12 +209,12 @@ The new limit doubles memory use in the test run.
 **Your turn(decision):** keep 512 MB, or go back to 256 MB?
 ```
 
-The card starts at the last `---` line and the `**Your turn(<kind>):**` line is the last line. The `**Answer:**` line is optional. When there is nothing to do, the report ends with `**Your turn:** none`. Without a card line, a report that ends in a question or names one of `ask_words` is listed with a `?` after its kind.
+The card starts at the last `---` line and the `**Your turn(<kind>):**` line is the last line. The `**Answer:**` line is optional. When there is nothing to do, the report ends with `**Your turn:** none`. The card line may explain itself (`none (already merged)`). Without a card line, a report is listed with a `?` after its kind when a line starts with one of `ask_words`, or a sentence in its last paragraph ends with a question mark. A value after an ask word counts as nothing only when it is just a word of `none_words`.
 
 ```toml
 [turn]
 label = "Your turn"
-none = "none"
+none_words = ["none"]   # card values meaning nothing to do
 answer_label = "Answer"
 ask_words = ["decision needed", "needs you"]
 stale_after = 24        # hours idle before a session is folded away

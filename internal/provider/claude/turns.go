@@ -48,7 +48,7 @@ func (r *TurnReader) Read(labels turn.Labels, now time.Time) []TurnSession {
 			Now:        now,
 			Labels:     labels,
 		}
-		if state.Status != "busy" && state.Status != "waiting" {
+		if state.Status != "busy" {
 			in.Report = r.report(state.SessionID)
 		}
 		result = append(result, TurnSession{State: state, Item: turn.Classify(in)})

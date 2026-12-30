@@ -11,9 +11,9 @@ import (
 
 // Labels are the words of the report card, set in the [turn] config section.
 type Labels struct {
-	Turn       string // "Your turn"
-	None       string // "none"
-	Answer     string // "Answer"
+	Turn       string   // "Your turn"
+	NoneWords  []string // "none"
+	Answer     string   // "Answer"
 	AskWords   []string
 	StaleAfter time.Duration // zero or less disables the stale group
 }
@@ -54,6 +54,7 @@ type Item struct {
 
 // Classify sorts a session into a group.
 func Classify(in Input) Item {
+	var item Item
 	switch in.Status {
 	case "busy":
 		return Item{Class: Working}
@@ -62,10 +63,13 @@ func Classify(in Input) Item {
 		if text == "" {
 			text = "dialog open"
 		}
-		return Item{Class: Mine, Kind: KindDialog, Question: text, Card: text}
+		// The report tells what the dialog is about. It never gives an answer.
+		card := strings.TrimSpace(text + "\n\n" + strings.TrimSpace(Sanitize(in.Report)))
+		item = Item{Class: Mine, Kind: KindDialog, Question: text, Card: card}
+	default:
+		item = classifyReport(Sanitize(in.Report), in.Labels)
 	}
 
-	item := classifyReport(Sanitize(in.Report), in.Labels)
 	if in.Labels.StaleAfter > 0 && !in.StatusAt.IsZero() && in.Now.Sub(in.StatusAt) > in.Labels.StaleAfter {
 		item.Class = Stale
 	}
@@ -81,7 +85,7 @@ func classifyReport(report string, labels Labels) Item {
 	if m := turnLine.FindStringSubmatch(last); m != nil {
 		kind, value := strings.TrimSpace(m[1]), strings.TrimSpace(m[2])
 		item := Item{Class: Mine, Kind: kind, Question: value, Card: strings.Join(lineList, "\n")}
-		if isNone(value, labels.None) {
+		if startsWithNone(value, labels.NoneWords) {
 			item.Class, item.Question = Hidden, ""
 		}
 		// Only a card that opens with "---" may carry an answer: elsewhere an
@@ -105,8 +109,8 @@ func classifyReport(report string, labels Labels) Item {
 	item := Item{Class: NoCard, Question: last, Card: strings.Join(lineList, "\n")}
 	if question, ok := findAsk(lineList, labels); ok {
 		item.Class, item.Question, item.Guessed = Mine, question, true
-	} else if trimmed := strings.TrimRight(last, "*_`\"') "); strings.HasSuffix(trimmed, "?") || strings.HasSuffix(trimmed, "？") {
-		item.Class, item.Guessed = Mine, true
+	} else if question, ok := findQuestion(lineList); ok {
+		item.Class, item.Question, item.Guessed = Mine, question, true
 	}
 	return item
 }
@@ -132,7 +136,7 @@ func findAsk(lineList []string, labels Labels) (string, bool) {
 				continue
 			}
 			value := strings.Trim(strings.TrimLeft(line[len(word):], "*_:： "), "*_ ")
-			if isNone(value, labels.None) {
+			if isOnlyNone(value, labels.NoneWords) {
 				continue
 			}
 			// A bare heading: the question is on the following line.
@@ -142,7 +146,7 @@ func findAsk(lineList []string, labels Labels) (string, bool) {
 			if value == "" {
 				value = line
 			}
-			if isNone(value, labels.None) {
+			if isOnlyNone(value, labels.NoneWords) {
 				continue
 			}
 			return value, true
@@ -151,10 +155,76 @@ func findAsk(lineList []string, labels Labels) (string, bool) {
 	return "", false
 }
 
-func isNone(value, none string) bool {
+// startsWithNone is for the card line, which may explain itself after the none
+// word: "none (already merged)".
+func startsWithNone(value string, noneWords []string) bool {
 	value = strings.ToLower(strings.Trim(value, "*_`. "))
-	none = strings.ToLower(none)
-	return none != "" && (value == none || strings.HasPrefix(value, none+" (") || strings.HasPrefix(value, none+"."))
+	for _, none := range noneWords {
+		none = strings.ToLower(none)
+		if none != "" && (value == none || strings.HasPrefix(value, none+" (") || strings.HasPrefix(value, none+".")) {
+			return true
+		}
+	}
+	return false
+}
+
+// isOnlyNone is for ask words, where "None. Please run step 1" is a request.
+func isOnlyNone(value string, noneWords []string) bool {
+	trim := func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) || unicode.IsSpace(r) }
+	value = strings.TrimFunc(value, trim)
+	for _, none := range noneWords {
+		if none != "" && strings.EqualFold(value, strings.TrimFunc(none, trim)) {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	// codeOrURLPattern matches the parts whose "?" and "." are not punctuation.
+	codeOrURLPattern = regexp.MustCompile("`[^`]*`|https?://[^\\s)>\\]]+")
+	// sentenceEndPattern matches the end of a sentence within one line.
+	sentenceEndPattern = regexp.MustCompile(`(？|。|！|[.?!][*_"')\]）]*(?:\s+|$))`)
+)
+
+// findQuestion returns the last sentence ending in a question mark within the
+// last paragraph, at most its last 5 lines. Fenced code does not count.
+func findQuestion(lineList []string) (string, bool) {
+	var textList []string
+	fenced := false
+	for _, line := range lineList {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~"):
+			fenced, line = !fenced, ""
+		case fenced:
+			line = ""
+		}
+		textList = append(textList, line)
+	}
+
+	end := len(textList)
+	for end > 0 && textList[end-1] == "" {
+		end--
+	}
+	for i := end - 1; i >= 0 && i >= end-5 && textList[i] != ""; i-- {
+		line := textList[i]
+		// Same length as line, so that positions carry over.
+		masked := codeOrURLPattern.ReplaceAllStringFunc(line, func(s string) string {
+			return strings.Repeat("x", len(s))
+		})
+		start, question := 0, ""
+		for _, loc := range sentenceEndPattern.FindAllStringIndex(masked, -1) {
+			if mark := masked[loc[0]:loc[1]]; strings.HasPrefix(mark, "?") || strings.HasPrefix(mark, "？") {
+				question = strings.TrimSpace(line[start:loc[1]])
+			}
+			start = loc[1]
+		}
+		if question != "" {
+			return question, true
+		}
+	}
+	return "", false
 }
 
 var ansiPattern = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]|\x1b\\][^\x07\x1b]*(\x07|\x1b\\\\)?|\x1b.")

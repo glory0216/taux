@@ -94,7 +94,7 @@ func renderList(data MyTurn, width, height int) []string {
 			continue
 		}
 		line := fit(fmt.Sprintf(" %s %s %s %s",
-			pad(sinceText(row.Since, data.Now), 5), pad(row.Name, nameWidth), pad(row.Kind, kindWidth), row.Question), width)
+			pad(sinceText(row.Since, data.Now), 5), pad(row.Name, nameWidth), pad(row.Kind, kindWidth), PlainText(row.Question)), width)
 		if row.Selected {
 			line = selectedRowStyle.Render(pad(">"+strings.TrimPrefix(line, " "), width))
 		}
@@ -106,7 +106,7 @@ func renderList(data MyTurn, width, height int) []string {
 		return lineList
 	}
 	lineList = append(lineList, dimStyle.Render(strings.Repeat("─", width)))
-	previewList := wrap(data.Preview, width-1)
+	previewList := RenderMarkdown(data.Preview, width-1)
 	start := min(data.Scroll, max(len(previewList)-room, 0))
 	previewList = previewList[start:]
 	if len(previewList) > room {
@@ -137,7 +137,7 @@ func renderSend(send *SendInput, width, height int) []string {
 		dimStyle.Render(fit(" enter send  esc cancel", width)),
 		"",
 	}
-	for _, line := range wrap(send.Question, width-1) {
+	for _, line := range wrap(PlainText(send.Question), width-1) {
 		lineList = append(lineList, fit(" "+line, width))
 	}
 	return lineList[:min(len(lineList), height)]
@@ -150,9 +150,9 @@ func firstRune(s string) (rune, int) {
 	return 0, 0
 }
 
-// wrap breaks text into lines no wider than width, keeping blank lines.
+// wrap breaks text into lines no wider than width, preferring spaces.
 func wrap(text string, width int) []string {
-	return strings.Split(ansi.Hardwrap(text, max(width, 2), true), "\n")
+	return strings.Split(ansi.Wrap(text, max(width, 2), ""), "\n")
 }
 
 // fit cuts s to width columns, counting wide characters as two.

@@ -104,7 +104,7 @@ type OpenCodeConfig struct {
 // TurnConfig configures the "My turn" screen and the report card it reads.
 type TurnConfig struct {
 	Label       string   `toml:"label"`        // card line: **<label>(<kind>):** <question>
-	None        string   `toml:"none"`         // card line value meaning nothing to do
+	NoneWords   []string `toml:"none_words"`   // card values meaning nothing to do
 	AnswerLabel string   `toml:"answer_label"` // answer line: **<answer_label>:** `<text>`
 	AskWords    []string `toml:"ask_words"`    // used to guess when there is no card line
 	StaleAfter  int      `toml:"stale_after"`  // hours idle before a session is folded
@@ -115,7 +115,7 @@ type TurnConfig struct {
 func (t TurnConfig) Labels() turn.Labels {
 	return turn.Labels{
 		Turn:       t.Label,
-		None:       t.None,
+		NoneWords:  t.NoneWords,
 		Answer:     t.AnswerLabel,
 		AskWords:   t.AskWords,
 		StaleAfter: time.Duration(t.StaleAfter) * time.Hour,
@@ -196,7 +196,7 @@ func DefaultConfig() *Config {
 		},
 		Turn: TurnConfig{
 			Label:       "Your turn",
-			None:        "none",
+			NoneWords:   []string{"none"},
 			AnswerLabel: "Answer",
 			AskWords:    []string{"decision needed", "needs you"},
 			StaleAfter:  24,

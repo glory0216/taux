@@ -207,7 +207,7 @@ func TestMyTurnRender(t *testing.T) {
 	m := testModel()
 	m.setTurns([]claude.TurnSession{turnSession("a", "idle", turn.Mine, 1)})
 	body := ansi.Strip(m.renderMyTurn("", 22))
-	if !strings.Contains(body, "### 카드 a") || !strings.Contains(body, "\n \n") {
+	if !strings.Contains(body, "카드 a") || !strings.Contains(body, "\n \n") {
 		t.Errorf("preview lost its blank line:\n%s", body)
 	}
 }
