@@ -375,7 +375,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case sendResultMsg:
 		if msg.err != nil {
-			m.statusText = "Not sent: " + msg.err.Error()
+			m.statusText = "Send failed: " + msg.err.Error()
 		} else {
 			m.statusText = "Sent to " + msg.name
 		}

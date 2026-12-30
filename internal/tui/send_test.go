@@ -19,6 +19,10 @@ type fakePane struct {
 	parents map[int]int
 	fail    string // tmux subcommand that fails
 	calls   [][]string
+
+	// Screens before typing, after typing and after Enter. An empty typed
+	// screen shows the sent text in the box.
+	before, typed, after string
 }
 
 func newFakePane() *fakePane {
@@ -30,6 +34,8 @@ func newFakePane() *fakePane {
 		found: true, alive: true,
 		display: "%3 100 0",
 		parents: map[int]int{200: 150, 150: 100},
+		before:  screenWith(""),
+		after:   screenWith(""),
 	}
 	f.deps = paneDeps{
 		tmux: func(args ...string) (string, error) {
@@ -37,11 +43,23 @@ func newFakePane() *fakePane {
 			if args[0] == f.fail {
 				return "", errors.New("tmux failed")
 			}
-			return f.display, nil
+			if args[0] != "capture-pane" {
+				return f.display, nil
+			}
+			switch sent := f.sent(); {
+			case len(sent) == 0:
+				return f.before, nil
+			case len(sent) == 1 && f.typed != "":
+				return f.typed, nil
+			case len(sent) == 1:
+				return screenWith(strings.ReplaceAll(sent[0][5], `\;`, ";")), nil
+			}
+			return f.after, nil
 		},
 		readState: func(int) (claude.LiveState, bool) { return f.state, f.found },
 		alive:     func(int) bool { return f.alive },
 		parentMap: func() map[int]int { return f.parents },
+		sleep:     func(time.Duration) {},
 	}
 	return f
 }
@@ -78,6 +96,9 @@ func TestSendTextRefusals(t *testing.T) {
 		{"pane gone", func(f *fakePane) { f.display = "  " }, "ok", "no longer exists"},
 		{"another pane answered", func(f *fakePane) { f.display = "%4 100 0" }, "ok", "no longer exists"},
 		{"copy mode", func(f *fakePane) { f.display = "%3 100 1" }, "ok", "copy mode"},
+		{"dialog on an idle session", func(f *fakePane) { f.before = suggestionDialog }, "ok", "no input box"},
+		{"draft", func(f *fakePane) { f.before = screenWith("half a sentence") }, "ok", "already has text"},
+		{"capture fails", func(f *fakePane) { f.fail = "capture-pane" }, "ok", "tmux failed"},
 		{"pane runs something else", func(f *fakePane) { f.parents = map[int]int{200: 1} }, "ok", "does not run"},
 	}
 	for _, tt := range tests {
@@ -129,6 +150,39 @@ func TestSendTextNoEnterAfterFailure(t *testing.T) {
 	}
 	if got := f.sent(); len(got) != 1 {
 		t.Errorf("calls = %q", got)
+	}
+}
+
+func TestSendTextVerifiesTheScreen(t *testing.T) {
+	long := strings.Repeat("a long answer ", 20)
+	tests := []struct {
+		name         string
+		typed, after string
+		text         string
+		want         string
+		keys         int // send-keys calls
+	}{
+		{"normal", "", screenWith(""), "ok", "", 2},
+		{"dialog opened while typing", suggestionDialog, "", "ok", "not submitted", 1},
+		{"text never shows", screenWith(""), "", "ok", "not submitted", 1},
+		{"other text shows", screenWith("okay"), "", "ok", "not submitted", 1},
+		{"pasted placeholder", screenWith("[Pasted text #1 +3 lines]"), "", long, "not submitted", 1},
+		{"long text scrolled in the box", screenWith(long[:100] + long[200:]), screenWith(""), long, "", 2},
+		{"still in the box after Enter", "", screenWith("ok"), "ok", "may not have been submitted", 2},
+		{"a dialog after Enter", "", suggestionDialog, "ok", "", 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFakePane()
+			f.typed, f.after = tt.typed, tt.after
+			err := f.deps.sendText(f.state, tt.text)
+			if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
+				t.Errorf("err = %v, want %q", err, tt.want)
+			}
+			if got := f.sent(); len(got) != tt.keys {
+				t.Errorf("send-keys calls = %q", got)
+			}
+		})
 	}
 }
 

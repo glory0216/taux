@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/glory0216/taux/internal/provider/claude"
 	"github.com/glory0216/taux/internal/turn"
@@ -18,6 +19,7 @@ type paneDeps struct {
 	readState func(pid int) (claude.LiveState, bool)
 	alive     func(pid int) bool
 	parentMap func() map[int]int
+	sleep     func(time.Duration)
 }
 
 func newPaneDeps(claudeDataDir string) paneDeps {
@@ -34,6 +36,7 @@ func newPaneDeps(claudeDataDir string) paneDeps {
 		},
 		alive:     claude.ProcessAlive,
 		parentMap: claude.BuildPPIDMap,
+		sleep:     time.Sleep,
 	}
 }
 
@@ -65,14 +68,64 @@ func (d paneDeps) sendText(opened claude.LiveState, text string) error {
 	}
 
 	// tmux reads a trailing ";" in an argument as a command separator.
-	if strings.HasSuffix(text, ";") {
-		text = strings.TrimSuffix(text, ";") + `\;`
+	draft, found, err := d.inputBox(state.PaneID)
+	switch {
+	case err != nil:
+		return err
+	case !found:
+		return errors.New("no input box, a dialog or menu may be open")
+	case draft != "":
+		return errors.New("the input box already has text")
 	}
-	if _, err := d.tmux("send-keys", "-t", state.PaneID, "-l", "--", text); err != nil {
+
+	// tmux reads a trailing ";" in an argument as a command separator.
+	keys := text
+	if strings.HasSuffix(keys, ";") {
+		keys = strings.TrimSuffix(keys, ";") + `\;`
+	}
+	if _, err := d.tmux("send-keys", "-t", state.PaneID, "-l", "--", keys); err != nil {
 		return err
 	}
-	_, err := d.tmux("send-keys", "-t", state.PaneID, "Enter")
-	return err
+	// Enter only once the text is seen in the box: a dialog that took the keys
+	// would take Enter as an approval.
+	shown := d.poll(15, func() bool {
+		draft, found, err := d.inputBox(state.PaneID)
+		return err == nil && found && holdsText(draft, text)
+	})
+	if !shown {
+		return errors.New("typed but not submitted, check that pane")
+	}
+	if _, err := d.tmux("send-keys", "-t", state.PaneID, "Enter"); err != nil {
+		return err
+	}
+	submitted := d.poll(20, func() bool {
+		draft, found, err := d.inputBox(state.PaneID)
+		return err == nil && (!found || !holdsText(draft, text))
+	})
+	if !submitted {
+		return errors.New("typed, but it may not have been submitted")
+	}
+	return nil
+}
+
+func (d paneDeps) inputBox(paneID string) (draft string, found bool, err error) {
+	screen, err := d.tmux("capture-pane", "-p", "-e", "-t", paneID)
+	if err != nil {
+		return "", false, err
+	}
+	draft, found = parseInputBox(screen)
+	return draft, found, nil
+}
+
+// poll tries done every 100ms, at most tries times.
+func (d paneDeps) poll(tries int, done func() bool) bool {
+	for i := 0; i < tries; i++ {
+		if done() {
+			return true
+		}
+		d.sleep(100 * time.Millisecond)
+	}
+	return false
 }
 
 // checkPane verifies that the pane exists, takes keys, and runs the session.

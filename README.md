@@ -194,7 +194,7 @@ The first tab lists only the Claude Code sessions waiting for you: since when, w
 | `s` | Edit the answer and send it (`Enter` sends, `Esc` cancels) |
 | `o` | Show or hide the sessions without a card and the stale ones |
 
-`s` sends only while the session is idle, has not changed since you opened the input, and still runs in the same pane outside copy mode. It never answers an open dialog. For a dialog the card shows the last report, to tell what it is about. `stale_after` applies to dialogs too. The text is typed after whatever is already in the session's input box, so check that it is empty.
+`s` sends only while the session is idle, has not changed since you opened the input, and still runs in the same pane outside copy mode. It never answers an open dialog. Because a session can be idle while a dialog or menu has the keyboard, it also reads the pane: it types only into a visible, empty input box, presses `Enter` only after the text shows in that box, and tells you when it could not confirm either step. For a dialog the card shows the last report, to tell what it is about. `stale_after` applies to dialogs too. A screen it does not recognise (another prompt character, a large paste shown as a placeholder) is refused.
 
 To be listed with its question, a session ends its report with a card. You can ask for this in your `CLAUDE.md`:
 
