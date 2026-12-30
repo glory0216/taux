@@ -4,10 +4,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 
 	toml "github.com/pelletier/go-toml/v2"
 
 	"github.com/glory0216/taux/internal/pricing"
+	"github.com/glory0216/taux/internal/turn"
 )
 
 // Config is the top-level configuration loaded from ~/.config/taux/config.toml.
@@ -18,6 +20,7 @@ type Config struct {
 	Memorize  MemorizeConfig  `toml:"memorize"`
 	Cleanup   CleanupConfig   `toml:"cleanup"`
 	Pricing   PricingConfig   `toml:"pricing"`
+	Turn      TurnConfig      `toml:"turn"`
 }
 
 type GeneralConfig struct {
@@ -98,6 +101,27 @@ type OpenCodeConfig struct {
 	DataDir string `toml:"data_dir"` // default: ~/.local/share/opencode (OPENCODE_DATA_DIR env takes priority)
 }
 
+// TurnConfig configures the "My turn" screen and the report card it reads.
+type TurnConfig struct {
+	Label       string   `toml:"label"`        // card line: **<label>(<kind>):** <question>
+	None        string   `toml:"none"`         // card line value meaning nothing to do
+	AnswerLabel string   `toml:"answer_label"` // answer line: **<answer_label>:** `<text>`
+	AskWords    []string `toml:"ask_words"`    // used to guess when there is no card line
+	StaleAfter  int      `toml:"stale_after"`  // hours idle before a session is folded
+	TabTitle    string   `toml:"tab_title"`
+}
+
+// Labels returns the card words in the form the turn package takes.
+func (t TurnConfig) Labels() turn.Labels {
+	return turn.Labels{
+		Turn:       t.Label,
+		None:       t.None,
+		Answer:     t.AnswerLabel,
+		AskWords:   t.AskWords,
+		StaleAfter: time.Duration(t.StaleAfter) * time.Hour,
+	}
+}
+
 type PricingConfig struct {
 	Override map[string]PricingOverride `toml:"override"`
 }
@@ -169,6 +193,14 @@ func DefaultConfig() *Config {
 		},
 		Cleanup: CleanupConfig{
 			DefaultMaxAge: "720h",
+		},
+		Turn: TurnConfig{
+			Label:       "Your turn",
+			None:        "none",
+			AnswerLabel: "Answer",
+			AskWords:    []string{"decision needed", "needs you"},
+			StaleAfter:  24,
+			TabTitle:    "My turn",
 		},
 	}
 }

@@ -44,6 +44,15 @@ dir = "~/.taux/memories"   # Directory for memorized (archived) sessions
 [cleanup]
 default_max_age = "720h"   # Default max age for `taux clean` (720h = 30 days)
 
+# "My turn" screen: the words of the report card that ends an assistant report.
+# [turn]
+# label = "Your turn"                          # **Your turn(<kind>):** <question>
+# none = "none"                                # **Your turn:** none
+# answer_label = "Answer"                      # **Answer:** `<text to send>`
+# ask_words = ["decision needed", "needs you"] # guess when there is no card
+# stale_after = 24                             # hours idle before folding
+# tab_title = "My turn"
+
 # Override or add model pricing ($/MTok = dollars per million tokens)
 # Useful for new models not yet in the built-in pricing table.
 #
