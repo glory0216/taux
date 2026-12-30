@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -113,6 +114,9 @@ type ReplayRequest struct {
 	Model     string
 }
 
+// todayMsg carries a copy of the stats with today's numbers filled in.
+type todayMsg model.AggregatedStats
+
 // stateUpdateMsg carries a fresh state map for active sessions.
 type stateUpdateMsg map[string]model.SessionState
 
@@ -144,8 +148,10 @@ type Model struct {
 	detail *model.SessionDetail
 
 	// Stats
-	stats *model.StatsCache
-	agg   *model.AggregatedStats
+	stats         *model.StatsCache
+	agg           *model.AggregatedStats
+	todayTokens   stats.TodayTokensFunc
+	supplementing bool
 
 	// Projects
 	projectList []model.Project
@@ -225,7 +231,7 @@ func (m *Model) GetReplayRequest() *ReplayRequest {
 // NewModel creates a new TUI model.
 func NewModel(registry *provider.Registry, cfg *config.Config, version string, initialStatus string) *Model {
 	configDir := filepath.Dir(config.ConfigPath())
-	return &Model{
+	m := &Model{
 		registry:      registry,
 		cfg:           cfg,
 		version:       version,
@@ -238,6 +244,8 @@ func NewModel(registry *provider.Registry, cfg *config.Config, version string, i
 		selectedSet:   make(map[string]bool),
 		turns:         newMyTurnState(config.ExpandPath(cfg.Providers.Claude.DataDir)),
 	}
+	m.todayTokens = m.claudeTodayTokens
+	return m
 }
 
 // Init loads initial data.
@@ -285,17 +293,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.statusText == "Refreshing..." {
 			m.statusText = ""
 		}
-		// Supplement today stats from live session data
-		if m.agg != nil {
-			stats.SupplementToday(m.agg, msg.sessionList, config.ExpandPath(m.cfg.Providers.Claude.DataDir), m.claudeTodayTokens)
-		}
 		// Clamp cursor
 		filtered := m.filteredSessionList()
 		if m.cursor >= len(filtered) {
 			m.cursor = max(0, len(filtered)-1)
 		}
-		// Update tmux window map asynchronously
-		return m, m.refreshTmuxWindowMapCmd()
+		// Update the tmux window map and today's stats asynchronously
+		return m, tea.Batch(m.refreshTmuxWindowMapCmd(), m.supplementToday())
 
 	case tmuxWindowMapMsg:
 		m.tmuxWindowMap = map[string]string(msg)
@@ -399,10 +403,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err == nil {
 			m.stats = msg.stats
 			m.agg = msg.agg
-			// Supplement today stats from live session data (if already loaded)
-			if len(m.sessionList) > 0 {
-				stats.SupplementToday(m.agg, m.sessionList, config.ExpandPath(m.cfg.Providers.Claude.DataDir), m.claudeTodayTokens)
-			}
+			return m, m.supplementToday()
+		}
+		return m, nil
+
+	case todayMsg:
+		m.supplementing = false
+		// A reload may have brought today's numbers in the meantime.
+		if m.agg != nil && m.agg.TodaySessions == 0 && m.agg.TodayMessages == 0 {
+			m.agg.TodaySessions, m.agg.TodayMessages = msg.TodaySessions, msg.TodayMessages
+			m.agg.TodayTokens, m.agg.TodayCacheRead, m.agg.TodayCacheWrite = msg.TodayTokens, msg.TodayCacheRead, msg.TodayCacheWrite
 		}
 		return m, nil
 
@@ -1792,6 +1802,23 @@ func matchKey(msg tea.KeyMsg, binding key.Binding) bool {
 		}
 	}
 	return false
+}
+
+// supplementToday fills today's numbers from live session data. It reads all of
+// today's logs, so it runs off the UI loop, one at a time, on a copy.
+func (m *Model) supplementToday() tea.Cmd {
+	if m.supplementing || m.agg == nil || len(m.sessionList) == 0 ||
+		m.agg.TodaySessions > 0 || m.agg.TodayMessages > 0 {
+		return nil
+	}
+	m.supplementing = true
+	agg := *m.agg // only the scalar Today fields are written
+	sessionList := slices.Clone(m.sessionList)
+	dataDir, todayTokens := config.ExpandPath(m.cfg.Providers.Claude.DataDir), m.todayTokens
+	return func() tea.Msg {
+		stats.SupplementToday(&agg, sessionList, dataDir, todayTokens)
+		return todayMsg(agg)
+	}
 }
 
 // claudeTodayTokens adapts claude.SumTodayTokens to the stats.TodayTokensFunc signature.
