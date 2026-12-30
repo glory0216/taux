@@ -137,3 +137,23 @@ func TestMyTurnSegment(t *testing.T) {
 		t.Errorf("segment = %q", got)
 	}
 }
+
+// --- goneProjectMap ---
+
+func TestGoneProjectMap(t *testing.T) {
+	scans := 0
+	scan := func() ([]model.Session, error) {
+		scans++
+		return []model.Session{{ID: "b", Project: "proj"}}, nil
+	}
+	current := map[string]bool{"a": true}
+
+	goneProjectMap(nil, current, scan)
+	goneProjectMap([]string{"a"}, current, scan)
+	if scans != 0 {
+		t.Fatalf("scanned %d times with nothing gone", scans)
+	}
+	if got := goneProjectMap([]string{"a", "b"}, current, scan); scans != 1 || got["b"] != "proj" {
+		t.Errorf("scans %d, map %v", scans, got)
+	}
+}

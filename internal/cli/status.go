@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -147,13 +148,9 @@ func notifySessionEvent(activeList []claude.ProcessInfo, claudeDataDir string, a
 	autoAliasNewSession(currentIDList, prevActiveSet, aliasMap, claudeDataDir, configDir)
 
 	// 1) Detect gone sessions (were active, now gone)
-	// Scan once to build a project-name lookup — avoids N repeated full scans inside the loop.
-	sessionProjectMap := make(map[string]string)
-	if sessionList, scanErr := claude.ScanSession(claudeDataDir); scanErr == nil {
-		for _, s := range sessionList {
-			sessionProjectMap[s.ID] = s.Project
-		}
-	}
+	sessionProjectMap := goneProjectMap(prev.ActiveIDList, currentIDSet, func() ([]model.Session, error) {
+		return claude.ScanSession(claudeDataDir)
+	})
 	for _, prevID := range prev.ActiveIDList {
 		if currentIDSet[prevID] {
 			continue
@@ -218,6 +215,21 @@ func notifySessionEvent(activeList []claude.ProcessInfo, claudeDataDir string, a
 		_ = stateFile.Truncate(0)
 		_, _ = stateFile.WriteAt(data, 0)
 	}
+}
+
+// goneProjectMap maps session IDs to project names for the notifications about
+// gone sessions. The scan reads every log, so it runs only when one is gone.
+func goneProjectMap(prevIDList []string, currentIDSet map[string]bool, scan func() ([]model.Session, error)) map[string]string {
+	result := make(map[string]string)
+	if !slices.ContainsFunc(prevIDList, func(id string) bool { return !currentIDSet[id] }) {
+		return result
+	}
+	if sessionList, err := scan(); err == nil {
+		for _, s := range sessionList {
+			result[s.ID] = s.Project
+		}
+	}
+	return result
 }
 
 // currentPaneBranch finds the Claude session running in the current tmux pane
