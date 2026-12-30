@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/glory0216/taux/internal/notify"
 	"github.com/glory0216/taux/internal/provider/claude"
 	"github.com/glory0216/taux/internal/tmux"
+	"github.com/glory0216/taux/internal/turn"
 )
 
 // providerSessionSnapshot stores just enough info about an active non-Claude session
@@ -81,6 +83,7 @@ func newStatusCmd(app *App) *cobra.Command {
 					fmt.Printf("#[fg=green]\u25cf %d#[fg=default]", activeCount)
 				}
 			}
+			fmt.Print(myTurnSegment(claude.NewTurnReader(claudeDataDir).Read(app.Config.Turn.Labels(), time.Now())))
 
 			return nil
 		},
@@ -252,6 +255,20 @@ func currentPaneBranch(activeList []claude.ProcessInfo, claudeDataDir string) st
 		result += " #[fg=colour242][wt]#[fg=default]"
 	}
 	return result
+}
+
+// myTurnSegment counts the sessions waiting for the user, or is "" for none.
+func myTurnSegment(sessionList []claude.TurnSession) string {
+	n := 0
+	for _, s := range sessionList {
+		if s.Item.Class == turn.Mine {
+			n++
+		}
+	}
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("  #[fg=yellow]\u270b %d#[fg=default]", n)
 }
 
 // formatCompletionMessage builds the notification string for a completed session.

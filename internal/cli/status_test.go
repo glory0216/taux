@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/glory0216/taux/internal/model"
+	"github.com/glory0216/taux/internal/provider/claude"
+	"github.com/glory0216/taux/internal/turn"
 )
 
 // --- buildProviderSnapshot ---
@@ -119,5 +121,19 @@ func TestDetectGoneSnapshots_partiallyGone(t *testing.T) {
 		if g.PID == 2 {
 			t.Fatalf("PID 2 should not be in gone list")
 		}
+	}
+}
+
+// --- myTurnSegment ---
+
+func TestMyTurnSegment(t *testing.T) {
+	other := claude.TurnSession{Item: turn.Item{Class: turn.NoCard}}
+	mine := claude.TurnSession{Item: turn.Item{Class: turn.Mine}}
+
+	if got := myTurnSegment([]claude.TurnSession{other}); got != "" {
+		t.Errorf("no waiting session: %q", got)
+	}
+	if got := myTurnSegment([]claude.TurnSession{mine, other, mine}); got != "  #[fg=yellow]\u270b 2#[fg=default]" {
+		t.Errorf("segment = %q", got)
 	}
 }
