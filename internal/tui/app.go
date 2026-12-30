@@ -29,9 +29,11 @@ import (
 type tabID int
 
 const (
-	tabSessions tabID = iota
+	tabMyTurn tabID = iota
+	tabSessions
 	tabStats
 	tabProjects
+	tabCount
 )
 
 // viewMode identifies the current view within a tab.
@@ -205,6 +207,9 @@ type Model struct {
 
 	// Quick Peek panel toggle
 	peekEnabled bool
+
+	// "My turn" tab
+	turns myTurnState
 }
 
 // GetAttachRequest returns the attach request if the user chose to attach.
@@ -231,6 +236,7 @@ func NewModel(registry *provider.Registry, cfg *config.Config, version string, i
 		tmuxWindowMap: make(map[string]string),
 		prevStateMap:  make(map[string]model.SessionState),
 		selectedSet:   make(map[string]bool),
+		turns:         newMyTurnState(config.ExpandPath(cfg.Providers.Claude.DataDir)),
 	}
 }
 
@@ -244,6 +250,7 @@ func (m *Model) Init() tea.Cmd {
 		m.loadStatus(),
 		m.tickCmd(),
 		m.stateTickCmd(),
+		m.loadTurns(),
 	)
 }
 
@@ -356,7 +363,26 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case stateTickMsg:
-		return m, tea.Batch(m.loadActiveStates(), m.stateTickCmd())
+		return m, tea.Batch(m.loadActiveStates(), m.loadTurns(), m.stateTickCmd())
+
+	case turnListMsg:
+		m.setTurns(msg)
+		return m, nil
+
+	case sendResultMsg:
+		if msg.err != nil {
+			m.statusText = "Not sent: " + msg.err.Error()
+		} else {
+			m.statusText = "Sent to " + msg.name
+		}
+		return m, m.loadTurns()
+
+	case jumpResultMsg:
+		if msg.err != nil {
+			m.statusText = msg.err.Error()
+			return m, nil
+		}
+		return m, tea.Quit
 
 	case sessionDetailMsg:
 		m.loading = false
@@ -487,6 +513,16 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleFilterKey(msg)
 	}
 
+	if m.turns.input != nil {
+		return m.handleSendKey(msg)
+	}
+
+	if m.activeTab == tabMyTurn && m.viewMode == viewList {
+		if cmd, handled := m.handleMyTurnKey(msg); handled {
+			return m, cmd
+		}
+	}
+
 	switch {
 	case matchKey(msg, m.keys.Quit):
 		return m, tea.Quit
@@ -500,14 +536,14 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 
 	case matchKey(msg, m.keys.Tab):
-		m.activeTab = (m.activeTab + 1) % 3
+		m.activeTab = (m.activeTab + 1) % tabCount
 		m.viewMode = viewList
 		m.cursor = 0
 		m.offset = 0
 		return m, nil
 
 	case matchKey(msg, m.keys.ShiftTab):
-		m.activeTab = (m.activeTab + 2) % 3
+		m.activeTab = (m.activeTab + tabCount - 1) % tabCount
 		m.viewMode = viewList
 		m.cursor = 0
 		m.offset = 0
@@ -590,6 +626,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.loadSessionList(),
 			m.loadStats(),
 			m.loadStatus(),
+			m.loadTurns(),
 		)
 
 	case matchKey(msg, m.keys.Kill):
@@ -1104,24 +1141,48 @@ func (m *Model) View() string {
 
 	var sections []string
 
-	// Greeting banner
-	sections = append(sections, m.renderGreeting())
+	// Greeting banner. "My turn" goes without it to leave room for the cards.
+	if m.activeTab != tabMyTurn {
+		sections = append(sections, m.renderGreeting())
+	}
 
 	// Tab bar
+	myTurnTitle := m.cfg.Turn.TabTitle
+	if n := len(m.turns.mine); n > 0 {
+		myTurnTitle = fmt.Sprintf("%s %d", myTurnTitle, n)
+	}
 	tabBar := component.RenderTabs(
-		[]string{"Sessions", "Stats", "Projects"},
+		[]string{myTurnTitle, "Sessions", "Stats", "Projects"},
 		int(m.activeTab),
 		m.width,
 	)
 	sections = append(sections, tabBar)
 
 	// Filter bar (if active or has text)
-	if m.filterActive || m.filterText != "" {
+	if m.activeTab != tabMyTurn && (m.filterActive || m.filterText != "") {
 		sections = append(sections, view.RenderFilterBar(m.filterText, m.filterActive, m.width))
 	}
 
 	// Separator
 	sections = append(sections, DimStyle.Render(strings.Repeat("─", m.width)))
+
+	// Status bar text
+	displayStatus := m.statusText
+	if m.confirmActive {
+		displayStatus = m.confirmPrompt
+	} else if m.cleanOldActive {
+		displayStatus = "Days (default 30): " + m.cleanOldText + "█"
+	} else if m.renameActive {
+		displayStatus = "Rename: " + m.renameText + "█"
+	} else if m.noteActive {
+		displayStatus = "Note: " + m.noteText + "█"
+	} else if len(m.selectedSet) > 0 {
+		displayStatus = fmt.Sprintf("%d selected — K=kill  Esc=clear", len(m.selectedSet))
+	}
+	if m.activeTab == tabMyTurn {
+		sections = append(sections, m.renderMyTurn(displayStatus, max(m.height-len(sections), 1)))
+		return strings.Join(sections, "\n")
+	}
 
 	// Main content
 	contentHeight := m.contentHeight()
@@ -1158,19 +1219,6 @@ func (m *Model) View() string {
 	// Bottom separator
 	sections = append(sections, DimStyle.Render(strings.Repeat("─", m.width)))
 
-	// Status bar
-	displayStatus := m.statusText
-	if m.confirmActive {
-		displayStatus = m.confirmPrompt
-	} else if m.cleanOldActive {
-		displayStatus = "Days (default 30): " + m.cleanOldText + "█"
-	} else if m.renameActive {
-		displayStatus = "Rename: " + m.renameText + "█"
-	} else if m.noteActive {
-		displayStatus = "Note: " + m.noteText + "█"
-	} else if len(m.selectedSet) > 0 {
-		displayStatus = fmt.Sprintf("%d selected — K=kill  Esc=clear", len(m.selectedSet))
-	}
 	statusBar := component.RenderStatusBar(m.providerStatus, displayStatus, m.width)
 	sections = append(sections, statusBar)
 
