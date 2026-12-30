@@ -44,7 +44,7 @@ func newPeekCmd(app *App) *cobra.Command {
 			}
 
 			// Detect state
-			state := claude.DetectSessionState(sessionID, claudeDataDir)
+			state := claude.StateOf(sessionID, claudeDataDir, claude.LiveStatesByID(claudeDataDir))
 
 			renderPeek(detail, state)
 			return nil

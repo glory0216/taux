@@ -1523,8 +1523,9 @@ func (m *Model) loadActiveStates() tea.Cmd {
 	claudeDataDir := config.ExpandPath(m.cfg.Providers.Claude.DataDir)
 	return func() tea.Msg {
 		stateMap := make(map[string]model.SessionState)
+		liveMap := claude.LiveStatesByID(claudeDataDir)
 		for _, s := range activeSessions {
-			cs := claude.DetectSessionState(s.ID, claudeDataDir)
+			cs := claude.StateOf(s.ID, claudeDataDir, liveMap)
 			switch cs {
 			case claude.StateWorking:
 				stateMap[s.ID] = model.StateWorking

@@ -78,6 +78,8 @@ func (p *Provider) ListSession(ctx context.Context, filter provider.Filter) ([]m
 		}
 	}
 
+	liveMap := LiveStatesByID(p.dataDir)
+
 	for i := range sessionList {
 		if proc, ok := activeMap[sessionList[i].ID]; ok {
 			sessionList[i].Status = model.SessionActive
@@ -85,7 +87,7 @@ func (p *Provider) ListSession(ctx context.Context, filter provider.Filter) ([]m
 			sessionList[i].RSS = proc.RSS
 			sessionList[i].CPUPercent = proc.CPUPercent
 			// Detect session state (working vs waiting for input)
-			state := DetectSessionState(sessionList[i].ID, p.dataDir)
+			state := StateOf(sessionList[i].ID, p.dataDir, liveMap)
 			switch state {
 			case StateWaitingInput:
 				sessionList[i].State = model.StateWaitingInput

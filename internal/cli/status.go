@@ -175,8 +175,13 @@ func notifySessionEvent(activeList []claude.ProcessInfo, claudeDataDir string, a
 
 	// 2) Detect sessions waiting for input
 	var currentWaitingList []string
+	liveMap := claude.LiveStatesByID(claudeDataDir)
 	for _, sid := range currentIDList {
-		state := claude.DetectSessionState(sid, claudeDataDir)
+		state := claude.StateOf(sid, claudeDataDir, liveMap)
+		// A state that cannot be read for a moment must not alert again.
+		if state == claude.StateUnknown && prevWaitingSet[sid] {
+			currentWaitingList = append(currentWaitingList, sid)
+		}
 		if state == claude.StateWaitingInput {
 			currentWaitingList = append(currentWaitingList, sid)
 
